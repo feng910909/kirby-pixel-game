@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>星星接接乐 · 像素小游戏</title>
+<style>
+  :root{
+    --line:#7A2447; --panel:#FFF3F7; --ink:#4A2533;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{
+    background:#2B2A55; color:#fff; font-family:"Courier New",monospace;
+    min-height:100vh; display:flex; flex-direction:column; align-items:center; padding:24px 16px;
+  }
+  h1{font-size:20px; letter-spacing:2px; margin-bottom:6px}
+  p.tip{font-size:13px; opacity:.85; margin-bottom:16px; text-align:center; line-height:1.7}
+  .stage{width:min(960px,96vw); border:4px solid var(--line); border-radius:12px; overflow:hidden; background:#7FC8F2; box-shadow:0 12px 40px rgba(0,0,0,.4)}
+  canvas{display:block; width:100%; height:auto; image-rendering:pixelated; image-rendering:crisp-edges}
+  .keys{display:flex; gap:18px; flex-wrap:wrap; margin-top:16px; font-size:13px; opacity:.9}
+  .keys b{color:#FFC4D6}
+</style>
+</head>
+<body>
+  <h1>星星接接乐</h1>
+  <p class="tip">← → / A D 移动，接住星星和水果加分，接到炸弹丢一条命。共 3 条命，连续接住有 Combo 翻倍。</p>
+  <div class="stage"><canvas id="game" width="320" height="180"></canvas></div>
+  <div class="keys">
+    <span><b>← → / A D</b> 移动</span>
+    <span><b>空格 / 回车</b> 开始 / 重开</span>
+  </div>
+
+<script>
+const cv = document.getElementById('game');
+const ctx = cv.getContext('2d');
+ctx.imageSmoothingEnabled = false;
+const W = cv.width, H = cv.height;
+
+const PAL = {
+  body:'#FF8FAB', bodyL:'#FFC4D6', bodyD:'#E85A8A', line:'#7A2447',
+  cheek:'#FF6B9D', foot:'#C8355A', eye:'#3A2A3D', white:'#FFFFFF',
+  grass:'#5FBF3E', grassL:'#9BE15D', dirt:'#9A6338', dirtD:'#6B4122',
+  sky:'#7FC8F2', cloud:'#FFFFFF', star:'#FFE66D', starD:'#E89B1C',
+  fruit:'#FF6B6B', bomb:'#3A2A3D', combo:'#FFC93C'
+};
+
+const keys = {};
+addEventListener('keydown', e=>{ keys[e.code]=true; if(['Space','ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Enter'].includes(e.code)) e.preventDefault(); });
+addEventListener('keyup', e=>{ keys[e.code]=false; });
+
+// 触屏拖动
+let touchX = null;
+cv.addEventListener('touchstart', e=>{ touchX = e.touches[0].clientX; }, {passive:true});
+cv.addEventListener('touchmove', e=>{ touchX = e.touches[0].clientX; }, {passive:true});
+
+const GROUND_Y = 156;
+const player = { x: 152, y: GROUND_Y-16, w:16, h:16, vx:0, dir:1 };
+
+let state = 'ready'; // ready | play | over
+let items = [];
+let score = 0, lives = 3, combo = 0, best = 0;
+let spawnT = 0, tick = 0;
+let particles = [];
+
+function reset(){
+  player.x = 152; player.vx = 0;
+  items = []; particles = [];
+  score = 0; lives = 3; combo = 0; spawnT = 0; tick = 0;
+}
+
+function spawnItem(){
+  const r = Math.random();
+  let type = 'star';
+  if (r > 0.82) type = 'bomb';
+  else if (r > 0.55) type = 'fruit';
+  const x = 8 + Math.random()*(W-24);
+  const speed = 0.7 + Math.min(score/200, 1.2) + Math.random()*0.4;
+  items.push({ type, x, y: -10, w:12, h:12, vy: speed, wob: Math.random()*Math.PI*2 });
+}
+
+function burst(x,y,color){
+  for(let i=0;i<8;i++){
+    const a = Math.random()*Math.PI*2, s = 0.6+Math.random()*1.2;
+    particles.push({x,y,vx:Math.cos(a)*s,vy:Math.sin(a)*s,life:1,color});
+  }
+}
+
+// 主角 16×16 像素矩阵
+function drawPlayer(){
+  const px = Math.round(player.x), py = Math.round(player.y);
+  const m = [
+    "4444444444444444","4222222211111224","42222221111111224",
+    "42222211115511124","422222111556651124","422222111556651124",
+    "422222111155111124","42222211111111124","422277111111177124",
+    "42277111111111724","4222771111111724","4222221111111224",
+    "4332222111112334","4333222222223334","4488444444448844","4488444444448844"
+  ];
+  const col = {'1':PAL.body,'2':PAL.bodyL,'3':PAL.bodyD,'4':PAL.line,'5':PAL.white,'6':PAL.eye,'7':PAL.cheek,'8':PAL.foot};
+  for(let y=0;y<16;y++) for(let x=0;x<16;x++){
+    const c = m[y][x]; if(c==='0') continue;
+    const dx = player.dir===1 ? x : 15-x;
+    ctx.fillStyle = col[c]; ctx.fillRect(px+dx, py+y, 1, 1);
+  }
+}
+
+function drawStar(x,y,s,color){
+  ctx.fillStyle = PAL.line;
+  const pts = [[0,-6],[2,-2],[6,-2],[3,1],[4,5],[0,3],[-4,5],[-3,1],[-6,-2],[-2,-2]];
+  ctx.beginPath();
+  pts.forEach((p,i)=>{ i===0?ctx.moveTo(x+p[0]*s,y+p[1]*s):ctx.lineTo(x+p[0]*s,y+p[1]*s); });
+  ctx.closePath(); ctx.fill();
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  pts.forEach((p,i)=>{ i===0?ctx.moveTo(x+p[0]*s*0.8,y+p[1]*s*0.8):ctx.lineTo(x+p[0]*s*0.8,y+p[1]*s*0.8); });
+  ctx.closePath(); ctx.fill();
+}
+
+function drawItem(it){
+  const x = Math.round(it.x), y = Math.round(it.y);
+  if(it.type==='star'){
+    drawStar(x+6, y+6, 1, PAL.star);
+  } else if(it.type==='fruit'){
+    ctx.fillStyle = PAL.line; ctx.fillRect(x+2,y+2,8,9);
+    ctx.fillStyle = PAL.fruit; ctx.fillRect(x+3,y+3,6,7);
+    ctx.fillStyle = PAL.white; ctx.fillRect(x+4,y+4,2,2);
+    ctx.fillStyle = PAL.grass; ctx.fillRect(x+5,y,2,2);
+  } else { // bomb
+    ctx.fillStyle = PAL.line; ctx.beginPath(); ctx.arc(x+6,y+7,5,0,Math.PI*2); ctx.fill();
+    ctx.fillStyle = PAL.bomb; ctx.beginPath(); ctx.arc(x+6,y+7,4,0,Math.PI*2); ctx.fill();
+    ctx.fillStyle = PAL.star; ctx.fillRect(x+5,y+1,2,2);
+    ctx.fillStyle = PAL.white; ctx.fillRect(x+5,y+6,2,2);
+  }
+}
+
+function drawBackground(){
+  ctx.fillStyle = PAL.sky; ctx.fillRect(0,0,W,H);
+  ctx.fillStyle = PAL.cloud;
+  [[28,20],[150,12],[252,26]].forEach(c=>{ ctx.fillRect(c[0],c[1],18,5); ctx.fillRect(c[0]+3,c[1]-3,12,3); });
+  // 草地
+  ctx.fillStyle = PAL.grassL; ctx.fillRect(0,GROUND_Y,W,4);
+  ctx.fillStyle = PAL.grass; ctx.fillRect(0,GROUND_Y+4,W,4);
+  ctx.fillStyle = PAL.dirt; ctx.fillRect(0,GROUND_Y+8,W,H-GROUND_Y-8);
+  ctx.fillStyle = PAL.dirtD;
+  for(let dx=6;dx<W;dx+=22) ctx.fillRect(dx,GROUND_Y+13,3,2);
+}
+
+function hud(){
+  ctx.fillStyle = 'rgba(0,0,0,.35)'; ctx.fillRect(0,0,W,16);
+  ctx.fillStyle = PAL.white; ctx.font = '8px "Courier New"';
+  ctx.fillText('SCORE '+score, 6, 11);
+  ctx.fillText('BEST '+best, 96, 11);
+  // 生命爱心
+  for(let i=0;i<3;i++){
+    ctx.fillStyle = i<lives ? PAL.fruit : '#555';
+    ctx.fillRect(W-30+i*10, 5, 7, 6);
+  }
+  if(combo>=2){
+    ctx.fillStyle = PAL.combo; ctx.font = 'bold 9px "Courier New"';
+    ctx.fillText('COMBO x'+combo, 150, 11);
+  }
+}
+
+function centerText(title, sub){
+  ctx.fillStyle = 'rgba(43,42,85,.7)'; ctx.fillRect(0,0,W,H);
+  ctx.fillStyle = PAL.white; ctx.textAlign='center';
+  ctx.font = 'bold 16px "Courier New"'; ctx.fillText(title, W/2, 78);
+  ctx.font = '9px "Courier New"'; ctx.fillText(sub, W/2, 100);
+  ctx.textAlign='left';
+}
+
+function update(){
+  tick++;
+  // 玩家移动
+  const sp = 1.8;
+  if(keys['ArrowLeft']||keys['KeyA']){ player.x-=sp; player.dir=-1; }
+  if(keys['ArrowRight']||keys['KeyD']){ player.x+=sp; player.dir=1; }
+  if(touchX!=null){ const rect=cv.getBoundingClientRect(); const nx=(touchX-rect.left)/rect.width*W; player.x += (nx-player.x-8)*0.3; }
+  player.x = Math.max(0, Math.min(W-player.w, player.x));
+
+  // 生成
+  spawnT++;
+  const interval = Math.max(28, 55 - Math.min(score/30, 25));
+  if(spawnT>=interval){ spawnT=0; spawnItem(); }
+
+  // 下落与碰撞
+  const pBox = {x:player.x+2, y:player.y+2, w:12, h:12};
+  items = items.filter(it=>{
+    it.y += it.vy;
+    it.wob += 0.1;
+    if(it.type==='star') it.x += Math.sin(it.wob)*0.3;
+    // 接住
+    if(it.y+it.h>=pBox.y && it.y<=pBox.y+pBox.h && it.x+it.w>=pBox.x && it.x<=pBox.x+pBox.w){
+      if(it.type==='bomb'){
+        lives--; combo=0; burst(it.x+6,it.y+6,PAL.bomb);
+        if(lives<=0){ state='over'; best=Math.max(best,score); }
+      } else {
+        combo++;
+        const gain = (it.type==='fruit'?15:10) * (1+Math.floor(combo/5));
+        score += gain;
+        burst(it.x+6,it.y+6, it.type==='fruit'?PAL.fruit:PAL.star);
+      }
+      return false;
+    }
+    // 落地漏掉
+    if(it.y > GROUND_Y){
+      if(it.type!=='bomb') combo=0;
+      return false;
+    }
+    return true;
+  });
+
+  // 粒子
+  particles = particles.filter(p=>{ p.x+=p.vx; p.y+=p.vy; p.vy+=0.05; p.life-=0.04; return p.life>0; });
+}
+
+function draw(){
+  drawBackground();
+  items.forEach(drawItem);
+  drawPlayer();
+  particles.forEach(p=>{ ctx.globalAlpha=Math.max(0,p.life); ctx.fillStyle=p.color; ctx.fillRect(p.x,p.y,2,2); });
+  ctx.globalAlpha=1;
+  hud();
+  if(state==='ready') centerText('星星接接乐', '按 空格 开始游戏');
+  if(state==='over') centerText('游戏结束', '得分 '+score+' · 按 空格 重新开始');
+}
+
+function loop(){
+  if(state==='play') update();
+  draw();
+  requestAnimationFrame(loop);
+}
+
+addEventListener('keydown', e=>{
+  if((e.code==='Space'||e.code==='Enter') && state!=='play'){ reset(); state='play'; }
+});
+cv.addEventListener('mousedown', ()=>{ if(state!=='play'){ reset(); state='play'; } });
+
+loop();
+</script>
+</body>
+</html>
