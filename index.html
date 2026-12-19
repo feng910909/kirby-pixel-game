@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>kirby-pixel-game · 像素 Demo</title>
+<style>
+  :root{
+    --pink:#FF8FAB; --pink-l:#FFC4D6; --pink-d:#E85A8A; --line:#7A2447;
+    --sky:#7FC8F2; --grass:#5FBF3E; --grass-l:#9BE15D; --dirt:#9A6338;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{
+    background:#2B2A55; color:#fff; font-family:"Courier New",monospace;
+    min-height:100vh; display:flex; flex-direction:column; align-items:center;
+    padding:24px 16px;
+  }
+  h1{font-size:20px; letter-spacing:2px; margin-bottom:6px}
+  p.tip{font-size:13px; opacity:.8; margin-bottom:16px; text-align:center; line-height:1.7}
+  .stage{
+    width:min(960px,96vw); border:4px solid var(--line); border-radius:12px;
+    overflow:hidden; background:#7FC8F2; box-shadow:0 12px 40px rgba(0,0,0,.4);
+  }
+  canvas{display:block; width:100%; height:auto; image-rendering:pixelated; image-rendering:crisp-edges}
+  .keys{display:flex; gap:18px; flex-wrap:wrap; margin-top:16px; font-size:13px; opacity:.9}
+  .keys b{color:var(--pink-l)}
+</style>
+</head>
+<body>
+  <h1>KIRBY PIXEL DEMO</h1>
+  <p class="tip">方向键 / A D 移动，空格 / W 跳跃，J 吸入。主角与草原背景按《美术规范》像素风绘制，Canvas 整数缩放、无平滑。</p>
+  <div class="stage"><canvas id="game" width="320" height="180"></canvas></div>
+  <div class="keys">
+    <span><b>← → / A D</b> 移动</span>
+    <span><b>空格 / W</b> 跳跃</span>
+    <span><b>J</b> 吸入</span>
+  </div>
+
+<script>
+const cv = document.getElementById('game');
+const ctx = cv.getContext('2d');
+ctx.imageSmoothingEnabled = false;
+const W = cv.width, H = cv.height;
+
+// ---- 调色板（对应美术规范） ----
+const PAL = {
+  body:'#FF8FAB', bodyL:'#FFC4D6', bodyD:'#E85A8A', line:'#7A2447',
+  cheek:'#FF6B9D', foot:'#C8355A', eye:'#3A2A3D', white:'#FFFFFF',
+  grass:'#5FBF3E', grassL:'#9BE15D', dirt:'#9A6338', dirtD:'#6B4122',
+  sky:'#7FC8F2', cloud:'#FFFFFF', hill:'#9BE15D', fence:'#C98B5A'
+};
+
+// ---- 输入 ----
+const keys = {};
+addEventListener('keydown', e=>{ keys[e.code]=true; if(['Space','ArrowUp','ArrowLeft','ArrowRight'].includes(e.code)) e.preventDefault(); });
+addEventListener('keyup',   e=>{ keys[e.code]=false; });
+
+// ---- 主角状态 ----
+const player = {
+  x: 60, y: 120, w: 16, h: 16, vx: 0, vy: 0,
+  dir: 1, onGround:false, inhale:false, frame:0, animT:0
+};
+const GRAV = 0.35, MOVE = 0.5, MAXV = 1.6, JUMP = -5.2;
+const GROUND_Y = 150; // 地面顶面
+
+// ---- 背景装饰位置（视差层） ----
+const clouds = [{x:30,y:22,s:1},{x:150,y:14,s:1.2},{x:250,y:30,s:0.9}];
+const hills  = [{x:20,w:70,h:26},{x:120,w:90,h:32},{x:230,w:80,h:24}];
+
+// ---- 绘制主角（16×16 像素格，朝向 dir） ----
+function drawPlayer(){
+  const p = player;
+  const px = Math.round(p.x), py = Math.round(p.y);
+  const s = 1; // 1 像素 = 1 格
+  // 像素矩阵：1=身体 2=亮面 3=暗面 4=描边 5=眼白 6=瞳孔 7=腮红 8=脚 9=嘴
+  const m = [
+    "4444444444444444",
+    "4222222211111224",
+    "42222221111111224",
+    "42222211115511124",
+    "422222111556651124",
+    "422222111556651124",
+    "422222111155111124",
+    "42222211111111124",
+    "422277111111177124",
+    "422771111199111724",
+    "42227711199911724",
+    "4222221111111224",
+    "4332222111112334",
+    "4333222222223334",
+    "4488444444448844",
+    "4488444444448844"
+  ];
+  const col = { '1':PAL.body,'2':PAL.bodyL,'3':PAL.bodyD,'4':PAL.line,'5':PAL.white,'6':PAL.eye,'7':PAL.cheek,'8':PAL.foot,'9':PAL.eye };
+  for(let y=0;y<16;y++){
+    for(let x=0;x<16;x++){
+      const c = m[y][x];
+      if(c==='0') continue;
+      const dx = p.dir===1 ? x : 15-x;
+      ctx.fillStyle = col[c];
+      ctx.fillRect(px+dx*s, py+y*s, s, s);
+    }
+  }
+  // 吸入态：嘴部光圈 + 气流像素
+  if(p.inhale){
+    ctx.fillStyle = PAL.white;
+    for(let i=0;i<4;i++){
+      const ax = px + (p.dir===1?17:-3) - i*p.dir*2;
+      ctx.fillRect(ax, py+8+i, 1, 1);
+    }
+  }
+}
+
+// ---- 背景 ----
+function drawBackground(){
+  // 天空
+  ctx.fillStyle = PAL.sky; ctx.fillRect(0,0,W,H);
+  // 云
+  ctx.fillStyle = PAL.cloud;
+  clouds.forEach(c=>{
+    const cx = Math.round(c.x - (player.x*0.2 % W));
+    ctx.fillRect(cx, c.y, 18*c.s, 5*c.s);
+    ctx.fillRect(cx+3, c.y-3*c.s, 12*c.s, 3*c.s);
+  });
+  // 远山（中景视差 0.5）
+  hills.forEach(h=>{
+    const hx = h.x - (player.x*0.5 % W);
+    ctx.fillStyle = PAL.hill;
+    ctx.beginPath();
+    ctx.moveTo(hx, GROUND_Y);
+    ctx.quadraticCurveTo(hx+h.w/2, GROUND_Y-h.h, hx+h.w, GROUND_Y);
+    ctx.fill();
+  });
+  // 木栅栏
+  ctx.fillStyle = PAL.fence;
+  for(let fx=20; fx<W; fx+=24){ ctx.fillRect(fx, GROUND_Y-12, 2, 12); }
+  ctx.fillRect(0, GROUND_Y-9, W, 2);
+  // 草地顶面
+  ctx.fillStyle = PAL.grassL; ctx.fillRect(0, GROUND_Y, W, 4);
+  ctx.fillStyle = PAL.grass;  ctx.fillRect(0, GROUND_Y+4, W, 4);
+  // 泥土层
+  ctx.fillStyle = PAL.dirt;   ctx.fillRect(0, GROUND_Y+8, W, H-GROUND_Y-8);
+  ctx.fillStyle = PAL.dirtD;
+  for(let dx=6; dx<W; dx+=22){ ctx.fillRect(dx, GROUND_Y+13, 3, 2); }
+  // 小花
+  ctx.fillStyle = PAL.cheek;
+  for(let fx=12; fx<W; fx+=36){ ctx.fillRect(fx, GROUND_Y-2, 2, 2); }
+}
+
+// ---- 物理与更新 ----
+function update(){
+  const p = player;
+  p.inhale = keys['KeyJ'];
+  // 水平
+  if(keys['ArrowLeft']||keys['KeyA']){ p.vx -= MOVE; p.dir = -1; }
+  if(keys['ArrowRight']||keys['KeyD']){ p.vx += MOVE; p.dir = 1; }
+  if(!(keys['ArrowLeft']||keys['KeyA'])) p.vx *= 0.8;
+  if(!(keys['ArrowRight']||keys['KeyD'])) p.vx *= 0.8;
+  p.vx = Math.max(-MAXV, Math.min(MAXV, p.vx));
+  p.x += p.vx;
+  // 边界
+  if(p.x < 0) p.x = 0;
+  if(p.x > W-p.w) p.x = W-p.w;
+  // 跳跃
+  if((keys['Space']||keys['KeyW']||keys['ArrowUp']) && p.onGround){ p.vy = JUMP; p.onGround = false; }
+  p.vy += GRAV;
+  p.y += p.vy;
+  if(p.y >= GROUND_Y - p.h){ p.y = GROUND_Y - p.h; p.vy = 0; p.onGround = true; }
+  // 动画帧
+  p.animT += Math.abs(p.vx);
+  if(p.onGround && Math.abs(p.vx)>0.2) p.frame = Math.floor(p.animT/4)%6;
+  else if(!p.onGround) p.frame = 2;
+  else p.frame = 0;
+}
+
+function loop(){
+  update();
+  drawBackground();
+  drawPlayer();
+  requestAnimationFrame(loop);
+}
+loop();
+</script>
+</body>
+</html>
